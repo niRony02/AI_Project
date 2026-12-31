@@ -15,6 +15,7 @@ from telegram.request import HTTPXRequest
 from constants import DEFAULT_BATCH
 from gemini_qa import ask_gemini
 from routine_data_manager import (
+    get_available_batches,
     get_bus_schedule,
     get_course_info,
     get_current_class,
@@ -33,10 +34,22 @@ ASKING_BATCH = 1
 user_histories: dict = defaultdict(lambda: deque(maxlen=5))
 
 
-def get_batch_for_user(user_id: int) -> str:
-    """Return the user's registered batch, or the default."""
+def get_batch_for_user(user_id: int) -> tuple[str, bool]:
+    """Return (batch, is_default) for the user."""
     batch = get_user_batch(user_id)
-    return batch if batch else DEFAULT_BATCH
+    if batch:
+        return batch, False
+    return DEFAULT_BATCH, True
+
+
+def _with_default_batch_notice(response: str, batch: str, is_default: bool) -> str:
+    if not is_default:
+        return response
+    return (
+        f"ℹ️ তুমি এখনো রেজিস্ট্রেশন করোনি, তাই ডিফল্ট ব্যাচ *{batch}* এর তথ্য দেখানো হচ্ছে। "
+        f"নিজের ব্যাচ সেট করতে /register ব্যবহার করো।\n\n"
+        f"{response}"
+    )
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -62,22 +75,52 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def register_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    await update.message.reply_text(
-        '📝 তোমার ব্যাচ কোড লিখো (যেমন: CSE-58B, CSE-60D)\n'
-        'বাতিল করতে /cancel লিখো।'
-    )
+    batches = get_available_batches()
+    if batches:
+        batch_list = ", ".join(batches)
+        prompt = (
+            f'📝 তোমার ব্যাচ কোড লিখো।\n'
+            f'উপলব্ধ ব্যাচ: {batch_list}\n'
+            f'বাতিল করতে /cancel লিখো।'
+        )
+    else:
+        prompt = (
+            '📝 তোমার ব্যাচ কোড লিখো।\n'
+            'বাতিল করতে /cancel লিখো।'
+        )
+    await update.message.reply_text(prompt)
     return ASKING_BATCH
 
 
 async def register_batch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    batch = update.message.text.strip().upper()
+    raw_batch = update.message.text.strip()
+    available_batches = get_available_batches()
+    if not available_batches:
+        await update.message.reply_text(
+            '❌ এই মুহূর্তে কোনো ব্যাচের রুটিন তথ্য পাওয়া যায়নি। একটু পরে আবার চেষ্টা করো।'
+        )
+        return ConversationHandler.END
+
+    matched_batch = next(
+        (b for b in available_batches if b.lower() == raw_batch.lower()),
+        None,
+    )
+    if not matched_batch:
+        available_text = ", ".join(available_batches)
+        await update.message.reply_text(
+            f'❌ ব্যাচ কোড "{raw_batch}" পাওয়া যায়নি।\n'
+            f'উপলব্ধ ব্যাচ: {available_text}\n\n'
+            'অনুগ্রহ করে আবার লিখো অথবা বাতিল করতে /cancel লিখো।'
+        )
+        return ASKING_BATCH
+
     user_id = update.effective_user.id
     student_id = str(user_id)  # using telegram ID as student ID for now
 
-    if register_user(user_id, student_id, batch):
+    if register_user(user_id, student_id, matched_batch):
         await update.message.reply_text(
             f'✅ সফলভাবে রেজিস্ট্রেশন সম্পন্ন হয়েছে!\n'
-            f'তোমার ব্যাচ: *{batch}*\n\n'
+            f'তোমার ব্যাচ: *{matched_batch}*\n\n'
             f'এখন /class\\_current বা /weekly\\_routine দিয়ে তোমার রুটিন দেখো।',
             parse_mode='Markdown',
         )
@@ -97,22 +140,28 @@ async def register_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def class_current_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
-    batch = get_batch_for_user(user_id)
-    response = get_current_class(target_batch=batch)
+    batch, is_default = get_batch_for_user(user_id)
+    response = _with_default_batch_notice(
+        get_current_class(target_batch=batch), batch, is_default
+    )
     await update.message.reply_text(response, parse_mode='Markdown')
 
 
 async def next_class_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
-    batch = get_batch_for_user(user_id)
-    response = get_next_class(target_batch=batch)
+    batch, is_default = get_batch_for_user(user_id)
+    response = _with_default_batch_notice(
+        get_next_class(target_batch=batch), batch, is_default
+    )
     await update.message.reply_text(response, parse_mode='Markdown')
 
 
 async def weekly_routine_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
-    batch = get_batch_for_user(user_id)
-    response = get_weekly_routine(target_batch=batch)
+    batch, is_default = get_batch_for_user(user_id)
+    response = _with_default_batch_notice(
+        get_weekly_routine(target_batch=batch), batch, is_default
+    )
     await update.message.reply_text(response, parse_mode='Markdown')
 
 
@@ -169,7 +218,7 @@ async def gemini_message_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     user_text = update.message.text
     user_id = update.effective_user.id if update.effective_user else update.message.chat_id
-    batch = get_batch_for_user(user_id)
+    batch, _ = get_batch_for_user(user_id)
 
     user_histories[user_id].append(("User", user_text))
     wait_msg = await update.message.reply_text("⏳ একটু অপেক্ষা করুন...")

@@ -254,3 +254,15 @@ def get_bus_schedule(query=None):
             f"🛣️ **স্টপেজ:** {route_details}\n"
         )
     return response
+
+
+# ==========================================================
+# ফাংশন ৬: উপলব্ধ ব্যাচ তালিকা
+# ==========================================================
+def get_available_batches():
+    """Return sorted unique batch codes available in routine_data."""
+    return sorted({
+        entry["batch"].strip()
+        for entry in routine_data
+        if isinstance(entry, dict) and str(entry.get("batch", "")).strip()
+    })
