@@ -3,4 +3,4 @@ python-dotenv
 pytz
 requests
 httpx
-google-generativeai
+google-genai

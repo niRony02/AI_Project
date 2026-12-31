@@ -1,12 +1,19 @@
 import os
 import json
-import google.generativeai as genai
+import logging
 from datetime import datetime
+from zoneinfo import ZoneInfo
+from google import genai
 from constants import DATA_DIR
 
+logger = logging.getLogger(__name__)
+
+MODEL_NAME = "gemini-3.8-flash"
+DHAKA_TZ = ZoneInfo("Asia/Dhaka")
+
 def ask_gemini(question, history=None, user_batch="Unknown"):
-    # Get current date and time
-    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    # Get current date, weekday, and time in Asia/Dhaka
+    now = datetime.now(DHAKA_TZ).strftime('%A, %Y-%m-%d %H:%M:%S (Asia/Dhaka)')
     
     # Load your data using absolute paths from constants
     try:
@@ -18,8 +25,9 @@ def ask_gemini(question, history=None, user_batch="Unknown"):
             courses = json.load(f)
         with open(DATA_DIR / 'bus_info.json', encoding='utf-8') as f:
             bus = json.load(f)
-    except Exception as e:
-        return f"Error loading data for Gemini: {e}"
+    except Exception:
+        logger.exception("Error loading data for Gemini")
+        return "দুঃখিত, এই মুহূর্তে ক্যাম্পাসের তথ্য লোড করা যাচ্ছে না। একটু পরে আবার চেষ্টা করো।"
 
     # Prepare the prompt with current date/time and short-term history
     history_text = ""
@@ -53,13 +61,19 @@ def ask_gemini(question, history=None, user_batch="Unknown"):
 
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
-        return "Gemini API key not configured."
+        logger.error("GEMINI_API_KEY is not configured.")
+        return "দুঃখিত, AI সেবা এই মুহূর্তে চালু নেই। পরে আবার চেষ্টা করো।"
         
-    genai.configure(api_key=api_key)
     try:
-        # Use gemini-1.5-flash as it is fast and reliable for this task
-        model = genai.GenerativeModel('gemini-1.5-flash')
-        response = model.generate_content(prompt)
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=MODEL_NAME,
+            contents=prompt,
+        )
+        if not response or not response.text:
+            logger.error("Gemini API returned an empty response.")
+            return "দুঃখিত, এই মুহূর্তে AI থেকে উত্তর পাওয়া যায়নি। একটু পরে আবার চেষ্টা করো।"
         return response.text
-    except Exception as e:
-        return f"Gemini API error: {e}"
+    except Exception:
+        logger.exception("Gemini API error")
+        return "দুঃখিত, এই মুহূর্তে AI থেকে উত্তর পাওয়া যায়নি। একটু পরে আবার চেষ্টা করো।"

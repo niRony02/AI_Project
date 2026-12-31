@@ -1,8 +1,31 @@
 import json
+import logging
+import re
 from datetime import datetime
 import pytz
 from pathlib import Path
 from constants import DATA_DIR, DAY_MAPPING_EN_TO_BN, DAY_ORDER_EN, DAY_ORDER_BN
+
+logger = logging.getLogger(__name__)
+
+_BUS_REQUIRED_FIELDS = (
+    "route_name",
+    "bus_no",
+    "departure_time",
+    "arrival_time",
+    "departure_location",
+    "route_details",
+)
+
+
+def _is_valid_bus_entry(bus):
+    return isinstance(bus, dict) and any(
+        str(bus.get(field, "")).strip() for field in _BUS_REQUIRED_FIELDS
+    )
+
+
+def _normalize_bus_text(text):
+    return re.sub(r"tilagh?or", "tilaghor", text.lower())
 
 # JSON ফাইলগুলো data ফোল্ডার থেকে লোড করার ফাংশন
 def load_data():
@@ -16,8 +39,8 @@ def load_data():
         with open(DATA_DIR / 'bus_info.json', 'r', encoding='utf-8') as f:
             bus = json.load(f)
         return routine, courses, faculty, bus
-    except FileNotFoundError as e:
-        print(f"Error: Data file not found - {e}")
+    except (FileNotFoundError, json.JSONDecodeError):
+        logger.exception("Error loading data files")
         return [], {}, {}, []
 
 # গ্লোবাল ডেটা লোড করা
@@ -169,46 +192,60 @@ def get_faculty_info(initial):
 # ফাংশন ৪: কোর্সের তথ্য খুঁজে বের করা
 # ==========================================================
 def get_course_info(code):
-    full_name = course_info.get(code.upper())
-    if full_name:
-        return f"📚 **কোর্স পরিচিতি:**\nকোর্স নাম: {full_name}\nকোর্স কোড: {code.upper()}\n"
-    else:
-        return f"দুঃখিত, কোর্স কোড **{code.upper()}** এর জন্য কোনো তথ্য পাওয়া যায়নি।"
+    query = " ".join(code.strip().split())
+    query_lower = query.lower()
+    for key, full_name in course_info.items():
+        if " ".join(key.strip().split()).lower() == query_lower:
+            return f"📚 **কোর্স পরিচিতি:**\nকোর্স নাম: {full_name}\nকোর্স কোড: {key}\n"
+    return f"দুঃখিত, কোর্স কোড **{query}** এর জন্য কোনো তথ্য পাওয়া যায়নি।"
 
 # ==========================================================
 # ফাংশন ৫: বাসের সময়সূচী
 # ==========================================================
 def get_bus_schedule(query=None):
-    if not bus_info:
+    valid_buses = [bus for bus in bus_info if _is_valid_bus_entry(bus)]
+    if not valid_buses:
         return "🚌 বর্তমানে কোনো বাসের তথ্য পাওয়া যায়নি।"
     
+    query_clean = query.strip() if query else ""
     results = []
-    if query:
-        query = query.strip().lower()
-        for bus in bus_info:
+    if query_clean:
+        normalized_query = _normalize_bus_text(query_clean)
+        for bus in valid_buses:
             # Search in route details, route name, or bus no
-            route_details = bus.get('route_details', '').lower()
-            route_name = bus.get('route_name', '').lower()
-            bus_no = bus.get('bus_no', '').lower()
+            route_details = _normalize_bus_text(bus.get('route_details', ''))
+            route_name = _normalize_bus_text(bus.get('route_name', ''))
+            bus_no = _normalize_bus_text(bus.get('bus_no', ''))
             
-            if query in route_details or query in route_name or query in bus_no:
+            if (
+                normalized_query in route_details
+                or normalized_query in route_name
+                or normalized_query in bus_no
+            ):
                 results.append(bus)
     else:
-        results = bus_info
+        results = valid_buses
 
     if not results:
-        return f"❌ '{query}' এর জন্য কোনো বাসের রুট পাওয়া যায়নি। দয়া করে বাসের শুরুর স্থান (Start Route) দিয়ে চেষ্টা করুন।"
+        return f"❌ '{query_clean}' এর জন্য কোনো বাসের রুট পাওয়া যায়নি। দয়া করে বাসের শুরুর স্থান (Start Route) দিয়ে চেষ্টা করুন।"
+
+    highlight_pattern = None
+    if query_clean:
+        escaped_query = re.escape(query_clean)
+        pattern_text = re.sub(
+            r"tilagh?or", r"tilagh?or", escaped_query, flags=re.IGNORECASE
+        )
+        highlight_pattern = re.compile(pattern_text, re.IGNORECASE)
 
     response = "🚌 **বিশ্ববিদ্যালয় বাস সময়সূচী:**\n"
     for bus in results:
         route_details = bus.get('route_details', 'N/A')
         
         # Highlight the query in route details if it exists
-        if query and query in route_details.lower():
-            # Case-insensitive replacement to preserve original case but add markdown
-            import re
-            pattern = re.compile(re.escape(query), re.IGNORECASE)
-            route_details = pattern.sub(lambda m: f"**__{m.group(0)}__**", route_details)
+        if highlight_pattern:
+            route_details = highlight_pattern.sub(
+                lambda m: f"**__{m.group(0)}__**", route_details
+            )
 
         response += (
             f"\n📍 **রুট:** {bus.get('route_name', 'N/A')} ({bus.get('departure_location', 'N/A')} ➡️ {bus.get('arrival_location', 'N/A')})\n"
@@ -217,70 +254,3 @@ def get_bus_schedule(query=None):
             f"🛣️ **স্টপেজ:** {route_details}\n"
         )
     return response
-
-# ==========================================================
-# ফাংশন ৬: ডেটা সেভ করা এবং নতুন এন্ট্রি যোগ করা (Admin Only)
-# ==========================================================
-
-def save_routine_data(data):
-    try:
-        with open(DATA_DIR / 'routine_data.json', 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=4, ensure_ascii=False)
-        return True
-    except Exception as e:
-        print(f"Error saving routine data: {e}")
-        return False
-
-def save_course_info(data):
-    try:
-        with open(DATA_DIR / 'course_info.json', 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=4, ensure_ascii=False)
-        return True
-    except Exception as e:
-        print(f"Error saving course info: {e}")
-        return False
-
-def save_faculty_info(data):
-    try:
-        with open(DATA_DIR / 'faculty_info.json', 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=4, ensure_ascii=False)
-        return True
-    except Exception as e:
-        print(f"Error saving faculty info: {e}")
-        return False
-
-def add_routine_entry(day, batch, start_time, end_time, course_code, room, faculty_initial):
-    new_entry = {
-        "day": day,
-        "batch": batch,
-        "start_time": start_time,
-        "end_time": end_time,
-        "course_code": course_code,
-        "room": room,
-        "faculty_initial": faculty_initial
-    }
-    routine_data.append(new_entry)
-    if save_routine_data(routine_data):
-        return "✅ রুটিন এন্ট্রি সফলভাবে যোগ করা হয়েছে!"
-    else:
-        return "❌ রুটিন সেভ করতে সমস্যা হয়েছে।"
-
-def add_course_entry(code, full_name):
-    if code.upper() in course_info:
-        return f"⚠️ কোর্স কোড {code.upper()} ইতিমধ্যে বিদ্যমান।"
-    
-    course_info[code.upper()] = full_name
-    if save_course_info(course_info):
-        return f"✅ কোর্স '{full_name}' ({code.upper()}) সফলভাবে যোগ করা হয়েছে!"
-    else:
-        return "❌ কোর্স ইনফো সেভ করতে সমস্যা হয়েছে।"
-
-def add_faculty_entry(initial, full_name):
-    if initial.upper() in faculty_info:
-        return f"⚠️ ইনিশিয়াল {initial.upper()} ইতিমধ্যে বিদ্যমান।"
-        
-    faculty_info[initial.upper()] = full_name
-    if save_faculty_info(faculty_info):
-        return f"✅ শিক্ষক '{full_name}' ({initial.upper()}) সফলভাবে যোগ করা হয়েছে!"
-    else:
-        return "❌ ফ্যাকাল্টি ইনফো সেভ করতে সমস্যা হয়েছে।"
